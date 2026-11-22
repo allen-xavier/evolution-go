@@ -61,6 +61,7 @@ func run(logger *slog.Logger) error {
 		&model.ChatwootIdentityAlias{},
 		&model.ChatwootOutboundJob{},
 		&model.ChatwootMessageReceipt{},
+		&model.ChatwootSyncedMessage{},
 		&model.ConnectorSetting{},
 		&proxymanager.TestRecord{},
 	); err != nil {

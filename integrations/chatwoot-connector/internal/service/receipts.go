@@ -179,6 +179,14 @@ func (s *chatwootService) cleanupMessageReceipts() {
 	if removed > 0 {
 		s.loggerWrapper.GetLogger("system").LogInfo("[system] Removed %d old receipt links", removed)
 	}
+	synced, err := s.repository.DeleteSyncedMessagesBefore(time.Now().Add(-messageReceiptRetention))
+	if err != nil {
+		s.loggerWrapper.GetLogger("system").LogWarn("[system] Could not clean old synced message records: %v", err)
+		return
+	}
+	if synced > 0 {
+		s.loggerWrapper.GetLogger("system").LogInfo("[system] Removed %d old synced message records", synced)
+	}
 }
 
 // runReceiptCleanup keeps the receipt link table small.

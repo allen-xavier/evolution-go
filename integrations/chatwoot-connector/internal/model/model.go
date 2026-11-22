@@ -93,6 +93,17 @@ type ChatwootMessageReceipt struct {
 	UpdatedAt time.Time `json:"updatedAt" gorm:"autoUpdateTime"`
 }
 
+// ChatwootSyncedMessage records each WhatsApp message already mirrored to
+// Chatwoot. WhatsApp sometimes delivers an old message again (the phone comes
+// back online, history sync, a reconnect); the in-memory cache only covers 24 h,
+// so without this the message was created again and the robot answered it.
+type ChatwootSyncedMessage struct {
+	InstanceID string `json:"instanceId" gorm:"size:191;primaryKey"`
+	SourceID   string `json:"sourceId" gorm:"size:191;primaryKey"`
+
+	CreatedAt time.Time `json:"createdAt" gorm:"autoCreateTime;index:idx_chatwoot_synced_created"`
+}
+
 // ChatwootOutboundJob is a durable copy of a Chatwoot webhook that Evolution
 // could not send to WhatsApp. FailedAt keeps terminal failures for audit while
 // excluding them from the retry queue.

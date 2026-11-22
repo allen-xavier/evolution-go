@@ -42,6 +42,12 @@ type ChatwootRepository interface {
 	ListMessageReceiptsByChatwootMessage(instanceID string, chatwootMessageID int) ([]chatwoot_model.ChatwootMessageReceipt, error)
 	UpdateMessageReceiptStatus(id uint, status string) error
 	DeleteMessageReceiptsBefore(before time.Time) (int64, error)
+
+	// MarkMessageSynced records a WhatsApp message as mirrored to Chatwoot and
+	// reports false when it had already been recorded.
+	MarkMessageSynced(instanceID string, sourceID string) (bool, error)
+	UnmarkMessageSynced(instanceID string, sourceID string) error
+	DeleteSyncedMessagesBefore(before time.Time) (int64, error)
 }
 
 type chatwootRepository struct {
@@ -321,6 +327,27 @@ func (r *chatwootRepository) UpdateMessageReceiptStatus(id uint, status string) 
 // DeleteMessageReceiptsBefore drops links too old to still receive receipts.
 func (r *chatwootRepository) DeleteMessageReceiptsBefore(before time.Time) (int64, error) {
 	result := r.db.Where("created_at < ?", before).Delete(&chatwoot_model.ChatwootMessageReceipt{})
+	return result.RowsAffected, result.Error
+}
+
+func (r *chatwootRepository) MarkMessageSynced(instanceID string, sourceID string) (bool, error) {
+	result := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&chatwoot_model.ChatwootSyncedMessage{
+		InstanceID: instanceID,
+		SourceID:   sourceID,
+	})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+func (r *chatwootRepository) UnmarkMessageSynced(instanceID string, sourceID string) error {
+	return r.db.Where("instance_id = ? AND source_id = ?", instanceID, sourceID).
+		Delete(&chatwoot_model.ChatwootSyncedMessage{}).Error
+}
+
+func (r *chatwootRepository) DeleteSyncedMessagesBefore(before time.Time) (int64, error) {
+	result := r.db.Where("created_at < ?", before).Delete(&chatwoot_model.ChatwootSyncedMessage{})
 	return result.RowsAffected, result.Error
 }
 

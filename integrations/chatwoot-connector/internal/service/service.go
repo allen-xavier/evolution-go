@@ -1125,6 +1125,42 @@ func (s *chatwootService) syncEvolutionEventToChatwoot(evt chatwootEvent) error 
 		return nil
 	}
 
+	// Beyond the 24 h cache: an old message WhatsApp delivers again (phone back
+	// online, reconnect, history sync) must not be created again in Chatwoot,
+	// or the robot answers it as if the client had just written.
+	if s.repository != nil {
+		fresh, markErr := s.repository.MarkMessageSynced(instance.Id, message.MessageSourceID)
+		if markErr != nil {
+			s.loggerWrapper.GetLogger(instance.Id).LogWarn(
+				"[%s] Could not record synced message %s (continuing): %v",
+				instance.Id,
+				message.MessageID,
+				markErr,
+			)
+		} else if !fresh {
+			s.loggerWrapper.GetLogger(instance.Id).LogInfo(
+				"[%s] Skipping WhatsApp message already synced earlier: id=%s remote=%s",
+				instance.Id,
+				message.MessageID,
+				message.RemoteJID,
+			)
+			return nil
+		}
+	}
+	forgetSynced := func() {
+		s.evolutionCache.Delete(eventKey)
+		if s.repository != nil {
+			if err := s.repository.UnmarkMessageSynced(instance.Id, message.MessageSourceID); err != nil {
+				s.loggerWrapper.GetLogger(instance.Id).LogWarn(
+					"[%s] Could not clear synced record for %s: %v",
+					instance.Id,
+					message.MessageID,
+					err,
+				)
+			}
+		}
+	}
+
 	hasMedia := len(message.Media.Data) > 0 && message.Media.FileType != ""
 	if strings.TrimSpace(message.Content) == "" && !hasMedia {
 		message.Content = "[message]"
@@ -1133,7 +1169,7 @@ func (s *chatwootService) syncEvolutionEventToChatwoot(evt chatwootEvent) error 
 	if !hasMedia {
 		message.Media = mediaAttachment{}
 		if err := s.syncEvolutionMessageWithBindingRefresh(instance, cfg, message, messageType); err != nil {
-			s.evolutionCache.Delete(eventKey)
+			forgetSynced()
 			s.loggerWrapper.GetLogger(instance.Id).LogError("[%s] Failed to sync message to Chatwoot: %v", instance.Id, err)
 			return fmt.Errorf("sync WhatsApp message %s to Chatwoot: %w", message.MessageID, err)
 		}
@@ -1142,7 +1178,7 @@ func (s *chatwootService) syncEvolutionEventToChatwoot(evt chatwootEvent) error 
 	}
 
 	if err := s.syncEvolutionMessageWithBindingRefresh(instance, cfg, message, messageType); err != nil {
-		s.evolutionCache.Delete(eventKey)
+		forgetSynced()
 		s.loggerWrapper.GetLogger(instance.Id).LogError("[%s] Failed to sync media message to Chatwoot: %v", instance.Id, err)
 		return fmt.Errorf("sync WhatsApp media message %s to Chatwoot: %w", message.MessageID, err)
 	}

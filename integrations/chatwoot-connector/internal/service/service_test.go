@@ -93,6 +93,7 @@ type identityMemoryRepository struct {
 	jobs     map[uint]*model.ChatwootOutboundJob
 	nextJob  uint
 	receipts map[string]*model.ChatwootMessageReceipt
+	synced   map[string]bool
 
 	resolveAliasHook func(instanceID string, aliasJID string) (string, error)
 }
@@ -145,6 +146,27 @@ func (r *identityMemoryRepository) UpdateMessageReceiptStatus(id uint, status st
 }
 
 func (r *identityMemoryRepository) DeleteMessageReceiptsBefore(before time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (r *identityMemoryRepository) MarkMessageSynced(instanceID string, sourceID string) (bool, error) {
+	if r.synced == nil {
+		r.synced = map[string]bool{}
+	}
+	key := instanceID + "|" + sourceID
+	if r.synced[key] {
+		return false, nil
+	}
+	r.synced[key] = true
+	return true, nil
+}
+
+func (r *identityMemoryRepository) UnmarkMessageSynced(instanceID string, sourceID string) error {
+	delete(r.synced, instanceID+"|"+sourceID)
+	return nil
+}
+
+func (r *identityMemoryRepository) DeleteSyncedMessagesBefore(before time.Time) (int64, error) {
 	return 0, nil
 }
 
@@ -2310,5 +2332,72 @@ func waitOutbound(t *testing.T, service *chatwootService) {
 	defer cancel()
 	if err := service.WaitOutbound(ctx); err != nil {
 		t.Fatalf("background deliveries did not finish: %v", err)
+	}
+}
+
+// Caso de 22/11: o WhatsApp entregou de novo, dois dias depois, uma mensagem já
+// sincronizada; passado o cache de 24 h ela virava mensagem nova e o robô respondia.
+func TestOldMessageDeliveredAgainIsNotSyncedTwice(t *testing.T) {
+	const (
+		instanceID = "b0d168c7-8c71-4da9-a9c4-f1e7b8412fcf"
+		phoneJID   = "553193291010@s.whatsapp.net"
+	)
+	posts := 0
+	failNext := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/accounts/1/conversations/8650/messages" {
+			if failNext {
+				failNext = false
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
+			posts++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+
+	repository := &identityMemoryRepository{
+		configs: map[string]*model.ChatwootConfig{
+			instanceID: {InstanceID: instanceID, URL: server.URL, AccountID: "1", Enabled: true},
+		},
+		bindings: map[string]*model.ChatwootBinding{
+			identityKey(instanceID, phoneJID): {
+				ID: 1, InstanceID: instanceID, RemoteJID: phoneJID, ContactID: 16576, ConversationID: 8650,
+			},
+		},
+	}
+	service := NewChatwootService(repository, nil, nil, testLoggerManager()).(*chatwootService)
+	event := func(id string) chatwootEvent {
+		return chatwootEvent{
+			instance: &evolution.Instance{Id: instanceID},
+			payload: []byte(`{"event":"Message","data":{"Info":{"Chat":"` + phoneJID + `","ID":"` + id +
+				`","IsFromMe":false,"PushName":"Allen"},"Message":{"conversation":"Olá"}}}`),
+		}
+	}
+
+	if err := service.syncEvolutionEventToChatwoot(event("2A8E9EE5E387304180A0")); err != nil {
+		t.Fatal(err)
+	}
+	// Passaram as 24 h do cache em memória (ou o conector reiniciou).
+	service.evolutionCache.Delete(instanceID + ":wa-in:2A8E9EE5E387304180A0")
+	if err := service.syncEvolutionEventToChatwoot(event("2A8E9EE5E387304180A0")); err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 {
+		t.Fatalf("mensagem criada %d vezes no Chatwoot, want 1", posts)
+	}
+
+	// Falha ao criar no Chatwoot não pode marcar como sincronizada: a nova tentativa passa.
+	failNext = true
+	if err := service.syncEvolutionEventToChatwoot(event("2A31ED37C77E143B6581")); err == nil {
+		t.Fatal("expected sync error")
+	}
+	if err := service.syncEvolutionEventToChatwoot(event("2A31ED37C77E143B6581")); err != nil {
+		t.Fatal(err)
+	}
+	if posts != 2 {
+		t.Fatalf("posts = %d, want 2 (retry after failure)", posts)
 	}
 }
